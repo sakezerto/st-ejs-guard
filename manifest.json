@@ -1,0 +1,12 @@
+{
+    "display_name": "ST EJS Guard（外挂 EJS 兜底渲染 & 熔断器）",
+    "loading_order": 1,
+    "requires": [],
+    "optional": ["ST-Prompt-Template"],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "sakezerto",
+    "version": "1.0.0",
+    "homePage": "https://github.com/sakezerto/st-ejs-guard",
+    "auto_update": true
+}
