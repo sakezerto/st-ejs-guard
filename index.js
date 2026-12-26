@@ -457,12 +457,69 @@
             .map((part, i) => i % 2 ? part : clean(part)).join('');
     }
 
-    function identifyCaller({ url = '', isIframe, iframeLabel, stack = '', isMainChatActive }) {
-        for (const [, name] of stack.matchAll(/\/extensions\/third-party\/([^/'"?\s]+)\//gi)) {
-            if (!/^st-ejs-guard$/i.test(name)) return { source: name, kind: 'extension' };
+    function stackFrames(stack) {
+        const frames = [];
+        for (const line of stack.split('\n')) {
+            if (!line.trim() || /^\s*Error(?:$|:|\s*$)/.test(line)) continue;
+            // V8 uses "at fn (url:line:column)", Firefox uses "fn@url:line:column".
+            const raw = line.trim().replace(/^at\s+(?:async\s+)?/, '').replace(/\)$/, '');
+            const location = raw.match(/(?:^|[(@\s])((?:[\w+-]+:\/\/|\/).*)$/)?.[1] || raw;
+            const position = location.match(/:(\d+)(?::\d+)?$/);
+            const path = location.slice(0, position?.index).split(/[?#]/)[0];
+            const loc = position ? path + ':' + position[1] : path;
+            const thirdPartyExt = path.match(/\/extensions\/third-party\/([^/'"?\s]+)\//i)?.[1];
+            if (/^st-ejs-guard$/i.test(thirdPartyExt)) continue;
+            const builtinExt = path.match(/\/scripts\/extensions\/(?!third-party\/)([^/'"?\s]+)\//i)?.[1];
+            const isCoreSt = !thirdPartyExt && !builtinExt &&
+                /(?:^|\/)(?:script\.js|scripts\/(?:extensions\/shared\.js|[^/'"?\s]+\.js)|lib\/jquery)/i.test(path);
+            frames.push({ loc, thirdPartyExt, builtinExt, isCoreSt });
+        }
+        return frames;
+    }
+    function wrapperLearner() {
+        const wrappers = new WeakMap();
+        return (fn, url) => {
+            if (typeof fn !== 'function') return;
+            let entry = wrappers.get(fn);
+            if (!entry) {
+                entry = { observations: 0, wrapperFrames: new Set() };
+                wrappers.set(fn, entry);
+            }
+            if (entry.observations >= 6) return entry;
+            entry.observations++;
+            const stack = new Error().stack || '';
+            const frames = stackFrames(stack);
+            const end = frames.findIndex(f => !f.thirdPartyExt);
+            const core = frames[end]?.isCoreSt;
+            for (const [i, frame] of frames.entries()) {
+                if (!frame.thirdPartyExt) break;
+                if (frames.slice(i + 1).some(f => f.thirdPartyExt === frame.thirdPartyExt)) break;
+                if (core || (i === 0 && NEVER_TOUCH_URL_RE.test(url))) entry.wrapperFrames.add(frame.loc);
+            }
+            return { stack, wrapperFrames: entry.wrapperFrames };
+        };
+    }
+    function identifyCaller({ url = '', isIframe, iframeLabel, stack = '', isMainChatActive, hasOuterWrapper = false, wrapperFrames = null }) {
+        const frames = stackFrames(stack);
+        let first = 0;
+        while (first < frames.length && wrapperFrames?.has(frames[first].loc)) first++;
+        const remaining = frames.slice(first);
+        // Earlier third-party frames already lose to the outermost one. Only
+        // that last frame can still be a wrapper over a core or built-in call.
+        const last = remaining.findLastIndex(f => f.thirdPartyExt);
+        if (last >= 0) {
+            const { thirdPartyExt: name, loc } = remaining[last];
+            const wrapper = hasOuterWrapper && remaining.slice(0, last).every(f => f.thirdPartyExt)
+                && remaining.slice(last + 1).some(f => f.isCoreSt || f.builtinExt)
+                && !frames.some(f => f.thirdPartyExt === name && f.loc !== loc);
+            if (!wrapper) return { source: name, kind: 'extension' };
         }
         if (isIframe) return { source: iframeLabel ? 'iframe:' + iframeLabel : 'iframe', kind: 'iframe' };
-        if (isMainChatActive && /\/api\/backends\/|\/api\/generate\b/i.test(url)) return { source: 'main-chat', kind: 'main' };
+        const generation = /\/api\/backends\/|\/api\/generate\b/i.test(url);
+        if (isMainChatActive && generation) return { source: 'main-chat', kind: 'main' };
+        const builtin = remaining.findLast(f => f.builtinExt);
+        if (builtin) return { source: 'st:' + builtin.builtinExt, kind: 'extension' };
+        if (generation && remaining.some(f => f.isCoreSt)) return { source: 'sillytavern-core', kind: 'core' };
         let source;
         try { source = new URL(url).hostname; } catch { source = String(url).split(/[?#]/)[0]; }
         return { source: source || 'external', kind: 'external' };
@@ -701,16 +758,21 @@
     function patchWindowFetch(targetWin, isIframe = false, iframeLabel) {
         const origFetch = targetWin.fetch;
         if (typeof origFetch !== 'function' || origFetch[PATCH_FLAG]) return;
+        const observe = wrapperLearner();
         async function guardedFetch(input, init) {
             const url = String(input?.url ?? input);
+            const outer = targetWin.fetch;
+            const hasOuterWrapper = outer !== guardedFetch;
+            const probe = hasOuterWrapper ? observe(outer, url) : null;
             const s = getSettings();
             if (!skipTransport(url, init?.method ?? input?.method, isIframe, s)) {
-                const stack = new Error().stack;
+                const stack = probe?.stack ?? new Error().stack;
                 const isMainChatActive = !!activeMainGeneration;
                 const body = init?.body ?? (input?.clone ? await optional(() => input.clone().text()) : null);
                 const payload = parseBody(body);
                 if (payload) {
-                    const result = await processLlmPayload(payload, url, s, { isIframe, iframeLabel, stack, isMainChatActive, transport: 'fetch' });
+                    const result = await processLlmPayload(payload, url, s, { isIframe, iframeLabel, stack, isMainChatActive,
+                        hasOuterWrapper, wrapperFrames: probe?.wrapperFrames, transport: 'fetch' });
                     if (result.blocked) throw new Error(result.reason);
                     if (result.modified) {
                         return origFetch.call(targetWin, input, { ...init, body: JSON.stringify(payload),
@@ -736,13 +798,18 @@
             if (this._stEgMeta) this._stEgMeta.aborted = true;
             return abort.apply(this, arguments);
         };
-        proto.send = function (body) {
+        const observe = wrapperLearner();
+        proto.send = function guardedSend(body) {
             const meta = this._stEgMeta;
+            const outer = proto.send;
+            const hasOuterWrapper = outer !== guardedSend;
+            const probe = hasOuterWrapper ? observe(outer, meta?.url) : null;
             const s = getSettings();
             if (!meta || !s.patchXhr || skipTransport(meta.url, meta.method, isIframe, s)) return send.apply(this, arguments);
             const payload = parseBody(body);
             if (!payload) return send.apply(this, arguments);
-            const opts = { transport: 'XHR', stack: new Error().stack, isIframe, iframeLabel, isMainChatActive: !!activeMainGeneration };
+            const opts = { transport: 'XHR', stack: probe?.stack ?? new Error().stack, isIframe, iframeLabel,
+                hasOuterWrapper, wrapperFrames: probe?.wrapperFrames, isMainChatActive: !!activeMainGeneration };
             if (meta.async === false) {
                 const state = start(payload, meta.url, s, opts);
                 const result = state && finish(state, false);
@@ -859,7 +926,7 @@
         if (!host || document.getElementById('st-ejs-guard-panel')) return;
         const panel = document.createElement('div');
         panel.id = 'st-ejs-guard-panel';
-        panel.innerHTML = `<details><summary>ST EJS Guard · 2.0.0</summary>
+        panel.innerHTML = `<details><summary>ST EJS Guard · 2.0.1</summary>
             <div id="st-eg-stats"></div>
             <details><summary>🔍 最近请求透视（X-Ray 审计）</summary>
             <button type="button" class="menu_button" id="st-eg-copy">复制诊断报告</button>
@@ -894,7 +961,7 @@
         button?.addEventListener('click', async () => {
             try {
                 const { chars, tokens, activatedCount } = mainChatBaseline;
-                const report = { version: '2.0.0', baseline: { chars, tokens, activatedCount }, history: stats.history };
+                const report = { version: '2.0.1', baseline: { chars, tokens, activatedCount }, history: stats.history };
                 await navigator.clipboard.writeText(JSON.stringify(report, (_, v) => typeof v === 'string' ? redactSecrets(v) : v, 2));
                 button.textContent = '已复制诊断报告';
             } catch { button.textContent = '复制失败，请检查剪贴板权限'; }

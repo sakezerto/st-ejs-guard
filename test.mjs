@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { runInNewContext, runInThisContext } from 'node:vm';
 import { setImmediate as tick } from 'node:timers/promises';
 import guard from './index.js';
 
@@ -333,6 +335,146 @@ test('events ignore quiet and dry runs, track baseline, invalidate cached entrie
     assert.equal(mainChatBaseline.activatedKeys.size, 0);
 });
 
+const pluginFile = name => 'http://host/scripts/extensions/third-party/' + name + '/index.js';
+const oracle = pluginFile('story-oracle');
+const coreFile = 'http://host/scripts/openai.js';
+const mainCaller = { source: 'main-chat', kind: 'main' };
+const extensionCaller = source => ({ source, kind: 'extension' });
+
+test('caller strips only leading wrappers and preserves outermost extension priority', () => {
+    const wrapper = oracle + '?v=7:7007:25';
+    const probe = pluginFile('other-probe') + ':17:2';
+    const core = coreFile + ':1234:15';
+    const own = oracle + ':8357:9';
+    const plugin = pluginFile('st-kb-research') + ':512:9';
+    const identify = (lines, options) => guard.identifyCaller({
+        url: backend, isMainChatActive: true, hasOuterWrapper: true,
+        stack: ['Error', '    at guardedFetch (' + pluginFile('ST-EJS-GUARD') + ':692:31)', ...lines].join('\n'),
+        ...options,
+    });
+    for (const prefix of [[wrapper], [wrapper, probe]]) {
+        assert.deepEqual(identify([...prefix, core]), mainCaller);
+        assert.deepEqual(identify([...prefix, plugin]), extensionCaller('st-kb-research'));
+    }
+    assert.deepEqual(identify([wrapper, own, core]), extensionCaller('story-oracle'));
+    assert.deepEqual(identify([wrapper, core, own]), extensionCaller('story-oracle'));
+    assert.deepEqual(identify([plugin], { hasOuterWrapper: false }), extensionCaller('st-kb-research'));
+    assert.deepEqual(identify([wrapper, plugin], { hasOuterWrapper: false }), extensionCaller('st-kb-research'));
+    const wrapperFrames = new Set([oracle + ':7007']);
+    assert.deepEqual(identify(['wrapped@' + wrapper], { wrapperFrames }), mainCaller);
+    assert.deepEqual(identify([wrapper, own, core], { wrapperFrames }), extensionCaller('story-oracle'));
+    assert.deepEqual(identify([wrapper, core], { isIframe: true }), { source: 'iframe', kind: 'iframe' });
+    const quiet = { isMainChatActive: false };
+    for (const file of [core, '/script.js:1', '/lib/jquery.min.js:5', '/scripts/extensions/shared.js:2']) {
+        assert.deepEqual(identify([wrapper, file], quiet), { source: 'sillytavern-core', kind: 'core' });
+    }
+    const builtin = '/scripts/extensions/summarize/index.js:82:1';
+    assert.deepEqual(identify([wrapper, builtin, core]), mainCaller);
+    assert.deepEqual(identify([wrapper, '/scripts/extensions/regex/index.js:1', builtin, core], quiet),
+        extensionCaller('st:summarize'));
+});
+
+// Give real V8 stack frames the URLs they would have in SillyTavern.
+const guardCode = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+function browserGuard(globals = {}) {
+    const api = runInNewContext(guardCode + '\nStEjsGuard', { URL, ...globals }, { filename: pluginFile('st-ejs-guard') });
+    const bus = new EventEmitter();
+    api.bindStEvents({ eventSource: bus });
+    bus.emit('GENERATION_STARTED', 'normal');
+    return api;
+}
+const fromFile = (filename, code, line = 1) => runInThisContext(code, { filename, lineOffset: line - 1 });
+const forward = (file, next, line) => fromFile(file, 'next => function wrapped(...args) { return next.apply(this, args); }', line)(next);
+
+for (const count of [1, 2]) {
+    test('fetch preserves main baseline and extension callers through ' + count + ' wrapper(s)', async () => {
+        const api = browserGuard();
+        const win = { fetch(url, init) { return init.body; } };
+        api.patchWindowFetch(win);
+        win.fetch = forward(oracle, win.fetch, 7007);
+        if (count === 2) win.fetch = forward(pluginFile('other-probe'), win.fetch);
+        const prompt = 'chat<script>keep</script><%- 1 %>{{//note}}';
+        assert.equal(await forward(coreFile, win.fetch)(backend, { body: body(prompt) }), body(prompt));
+        assert.deepEqual({ ...api.stats.lastEvent.caller }, mainCaller);
+        assert.equal(api.stats.lastEvent.modified, false);
+        assert.equal(api.mainChatBaseline.chars, prompt.length);
+        for (const name of ['ST-SevenDaysCal', 'st-kb-research', 'story-oracle']) {
+            const call = forward(pluginFile(name), win.fetch, 8357);
+            assert.equal(await call(backend, { body: body('ok{{//note}}') }), body('ok'));
+            assert.deepEqual({ ...api.stats.lastEvent.caller }, extensionCaller(name));
+            assert.equal(api.mainChatBaseline.chars, prompt.length);
+        }
+    });
+}
+
+test('fetch learns a truncated async wrapper on a protected GET and scopes learning to its reference', async () => {
+    const api = browserGuard();
+    const win = { fetch() {} };
+    api.patchWindowFetch(win);
+    const wrap = fromFile(oracle + '?v=1', 'next => (...args) => Promise.resolve().then(() => next(...args))', 7007);
+    const guarded = win.fetch;
+    win.fetch = wrap(guarded);
+    await win.fetch('/api/settings/get', { method: 'GET' });
+    const init = { body: body('ok') };
+    await win.fetch(backend, init);
+    assert.deepEqual({ ...api.stats.lastEvent.caller }, mainCaller);
+    await win.fetch(side, init);
+    assert.deepEqual({ ...api.stats.lastEvent.caller }, { kind: 'external', source: 'example.org' });
+    win.fetch = wrap(guarded);
+    await win.fetch(side, init);
+    assert.deepEqual({ ...api.stats.lastEvent.caller }, extensionCaller('story-oracle'));
+});
+
+test('skipped requests capture at most six stacks per outer function', async () => {
+    let captures = 0;
+    class CountingError extends Error {
+        constructor() { super(); captures++; }
+    }
+    const api = browserGuard({ Error: CountingError });
+    const win = { fetch() {}, XMLHttpRequest: class { open() {} send() {} } };
+    api.patchWindowFetch(win);
+    api.patchWindowXHR(win);
+    const xhr = new win.XMLHttpRequest();
+    xhr.open('GET', '/api/settings/get');
+    const proto = win.XMLHttpRequest.prototype;
+    const guarded = win.fetch;
+    await guarded('/api/chats/get');
+    xhr.send();
+    assert.equal(captures, 0);
+    win.fetch = forward(oracle, guarded);
+    proto.send = forward(oracle, proto.send);
+    for (let i = 0; i < 9; i++) await win.fetch('/api/chats/get');
+    assert.equal(captures, 6);
+    for (let i = 0; i < 9; i++) xhr.send();
+    assert.equal(captures, 12);
+    win.fetch = forward(oracle, guarded);
+    await win.fetch('/api/chats/get');
+    assert.equal(captures, 13);
+});
+
+test('wrapped XHR distinguishes main chat, other extensions and learned truncated calls', async () => {
+    const api = browserGuard();
+    class RequestStub {
+        open() {}
+        send(raw) { this.sent = raw; }
+    }
+    api.patchWindowXHR({ XMLHttpRequest: RequestStub });
+    const proto = RequestStub.prototype;
+    proto.send = forward(oracle, proto.send, 7007);
+    const prompt = 'chat{{//note}}';
+    for (const [file, caller] of [[coreFile, mainCaller], [pluginFile('ST-SevenDaysCal'), extensionCaller('ST-SevenDaysCal')],
+        [oracle, extensionCaller('story-oracle')], [null, mainCaller]]) {
+        const xhr = new RequestStub();
+        xhr.open('POST', backend);
+        const send = file ? forward(file, xhr.send, 8357) : xhr.send;
+        send.call(xhr, body(prompt));
+        await tick();
+        assert.deepEqual({ ...api.stats.lastEvent.caller }, caller);
+        assert.equal(xhr.sent, body(caller.kind === 'main' ? prompt : 'chat'));
+        assert.equal(api.mainChatBaseline.chars, prompt.length);
+    }
+});
+
 test('fetch Request, URL, bytes, stale headers, protected routes, block, and idempotence', async () => {
     const calls = [];
     const win = { fetch(...args) { calls.push(args); return args; } };
@@ -514,6 +656,7 @@ test('settings DOM mounts once, updates, escapes previews, and exports 15 redact
         await nodes['st-eg-copy'].click();
         assert.doesNotMatch(report, /hideme/);
         assert.equal(JSON.parse(report).history.length, 15);
+        assert.equal(JSON.parse(report).version, '2.0.1');
         const counters = ['processedRequests', 'ejsRenderedRequests', 'totalCharsSaved', 'totalTokensSaved', 'blockedRequests'];
         for (const key of counters) stats[key] = 42;
         const frames = stats.patchedIframes;
