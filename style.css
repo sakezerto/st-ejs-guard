@@ -1,50 +1,68 @@
-.st-ejs-guard-settings .st-eg-row {
+#st-ejs-guard-panel {
+    --eg-border: var(--SmartThemeBorderColor, #8886);
+    --eg-accent: var(--SmartThemeQuoteColor, #8cded5);
+    margin-block: .6rem;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+#st-ejs-guard-panel summary {
+    cursor: pointer;
+    font-weight: 600;
+    padding: .6rem .3rem;
+}
+
+#st-ejs-guard-panel label {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    margin: 6px 0;
+    flex-wrap: wrap;
+    gap: .4rem;
+    padding: .45rem .25rem;
+    border-bottom: 1px solid var(--eg-border);
 }
 
-.st-ejs-guard-settings .st-eg-check {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    margin: 6px 0;
-    cursor: pointer;
+#st-ejs-guard-panel :is(select, input[type="number"], textarea) {
+    background: var(--black30a, #0003);
+    color: inherit;
+    max-width: 100%;
+    padding: .35rem .5rem;
+    border: 1px solid var(--eg-border);
+    border-radius: .35rem;
 }
 
-.st-ejs-guard-settings .st-eg-check input[type="checkbox"] {
-    margin-top: 3px;
-    flex-shrink: 0;
+#st-ejs-guard-panel input[type="number"] { width: 8em; }
+#st-ejs-guard-panel textarea { width: 100%; resize: vertical; }
+#st-ejs-guard-panel button { width: auto; }
+#st-eg-stats, #st-eg-history {
+    font-size: .9em;
+    line-height: 1.6;
+    background: var(--black30a, #0003);
+    border-radius: .5rem;
+    padding: .65rem;
 }
-
-.st-ejs-guard-settings .st-eg-hint {
-    font-size: 0.85em;
-    opacity: 0.78;
-    margin: 2px 0 8px 0;
-    line-height: 1.45;
+#st-eg-stats {
+    white-space: pre-line;
+    border-inline-start: 3px solid var(--eg-accent);
 }
-
-.st-ejs-guard-settings .st-eg-stats {
-    margin-top: 10px;
-    padding: 8px 10px;
-    border-radius: 6px;
-    background: rgba(127, 127, 127, 0.12);
-    font-size: 0.88em;
-    line-height: 1.55;
+#st-eg-history { max-height: min(55vh, 36rem); overflow: auto; }
+#st-eg-history article + article {
+    border-top: 1px solid var(--eg-border);
+    margin-top: .8rem;
+    padding-top: .8rem;
 }
-
-.st-ejs-guard-settings .st-eg-stats-actions {
-    margin-top: 6px;
-    display: flex;
-    gap: 8px;
+#st-eg-history b {
+    display: inline-block;
+    max-width: 100%;
+    color: var(--eg-accent);
+    border: 1px solid currentColor;
+    border-radius: .4rem;
+    padding: 0 .4rem;
 }
-
-.st-ejs-guard-settings .st-eg-num {
-    width: 110px;
-}
-
-.st-ejs-guard-settings .st-eg-select {
-    width: 150px;
+#st-eg-history p {
+    margin: .45rem 0 0;
+    padding-inline-start: .55rem;
+    border-inline-start: 2px solid var(--eg-border);
+    white-space: pre-wrap;
+    font-size: .92em;
 }
