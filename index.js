@@ -872,28 +872,40 @@
     const escapeHtml = v => String(v).replace(/[&<>"']/g, c => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     })[c]);
-    const controls = {
-        enabled: '总开关', compileWorldInfo: '世界书条目级精准剔除与隔离渲染',
-        strictWorldInfoParity: '严格主聊天世界书对齐', renderEjs: '残余 EJS 兜底渲染',
-        readOnlyMode: '写变量保护模式', stripNoise: '外挂噪音清理', stripThinking: '剥离思维链',
-        patchIframes: '接管同源 iframe', patchXhr: '接管 XHR / $.ajax',
-        limitEnabled: '绝对上限熔断', maxChars: '绝对字符上限', relativeLimitEnabled: '相对主聊天倍率熔断',
-        maxMainChatMultiplier: '主聊天倍率', relativeMinChars: '相对上限最低字符数', limitAction: '超限动作',
-        guardMainChatEjs: '主聊天也兜底渲染 EJS', limitMainChat: '主聊天也启用熔断',
-        showToast: '轻量提示', debugLog: '调试日志', bypassPatterns: '白名单跳过规则',
+    const sections = {
+        '核心编译与净化': {
+            enabled: '总开关', compileWorldInfo: '世界书条目级精准剔除与隔离渲染',
+            strictWorldInfoParity: '严格主聊天世界书对齐', renderEjs: '残余 EJS 兜底渲染',
+            readOnlyMode: '写变量保护模式', stripNoise: '外挂噪音清理', stripThinking: '剥离思维链',
+        },
+        '传输接管与双熔断': {
+            patchIframes: '接管同源 iframe', patchXhr: '接管 XHR / $.ajax',
+            limitEnabled: '绝对上限熔断', maxChars: '绝对字符上限', relativeLimitEnabled: '相对主聊天倍率熔断',
+            maxMainChatMultiplier: '主聊天倍率', relativeMinChars: '相对上限最低字符数', limitAction: '超限动作',
+            guardMainChatEjs: '主聊天也兜底渲染 EJS', limitMainChat: '主聊天也启用熔断',
+        },
+        '提示、日志与白名单': {
+            showToast: '轻量提示', debugLog: '调试日志', bypassPatterns: '白名单跳过规则',
+        },
     };
     const choices = {
         readOnlyMode: { shadow: '沙盒只读（推荐）', skip_writes: '跳过含写入块', off: '关闭保护' },
         limitAction: { block: '拦截', confirm: '询问', warn: '仅警告' },
     };
-    function control(key) {
-        const id = 'id="st-eg-' + key + '"';
-        let field;
-        if (choices[key]) field = '<select ' + id + '>' + Object.entries(choices[key])
-            .map(([k, label]) => '<option value="' + k + '">' + label + '</option>').join('') + '</select>';
-        else if (key === 'bypassPatterns') field = '<textarea rows="3" placeholder="每行一个插件名或 URL 片段，# 开头为注释" ' + id + '></textarea>';
-        else field = '<input ' + id + (typeof DEFAULT_SETTINGS[key] === 'number' ? ' type="number" min="0" step="any">' : ' type="checkbox">');
-        return '<label>' + controls[key] + field + '</label>';
+    function control([key, label]) {
+        const id = `st-eg-${key}`;
+        if (key === 'bypassPatterns') {
+            const hint = '每行一个插件名或 URL 片段，# 开头为注释';
+            return `<label class="st-eg-field"><span>${label}（${hint}）</span><textarea id="${id}" class="text_pole" rows="3" placeholder="${hint}"></textarea></label>`;
+        }
+        if (typeof DEFAULT_SETTINGS[key] === 'boolean') {
+            return `<label class="checkbox_label st-eg-check"><input id="${id}" type="checkbox"><span>${label}</span></label>`;
+        }
+        const field = choices[key]
+            ? `<select id="${id}" class="text_pole st-eg-select" aria-label="${label}">${Object.entries(choices[key])
+                .map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select>`
+            : `<input id="${id}" class="text_pole st-eg-num" type="number" min="0" step="any" aria-label="${label}">`;
+        return `<div class="st-eg-row"><span>${label}</span>${field}</div>`;
     }
     function auditRow(e) {
         const drops = e.wiDroppedSpecial + e.wiDroppedCondition + e.wiDroppedUnactivated + e.wiDroppedEmpty;
@@ -926,16 +938,29 @@
         if (!host || document.getElementById('st-ejs-guard-panel')) return;
         const panel = document.createElement('div');
         panel.id = 'st-ejs-guard-panel';
-        panel.innerHTML = `<details><summary>ST EJS Guard · 2.0.1</summary>
-            <div id="st-eg-stats"></div>
-            <details><summary>🔍 最近请求透视（X-Ray 审计）</summary>
-            <button type="button" class="menu_button" id="st-eg-copy">复制诊断报告</button>
-            <button type="button" class="menu_button" id="st-eg-reset">清空统计</button>
-            <div id="st-eg-history"></div></details>
-            ${Object.keys(controls).map(control).join('')}</details>`;
+        panel.className = 'st-ejs-guard-settings';
+        panel.innerHTML = `<div class="inline-drawer">
+            <div class="inline-drawer-toggle inline-drawer-header">
+                <b>ST EJS Guard（世界书编译 &amp; 请求审计）</b>
+                <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+            </div>
+            <div class="inline-drawer-content">
+                <div id="st-eg-stats"></div>
+                <details class="st-eg-xray">
+                    <summary>🔍 最近请求透视（X-Ray 审计）</summary>
+                    <div class="st-eg-actions">
+                        <button type="button" class="menu_button" id="st-eg-copy">复制诊断报告</button>
+                        <button type="button" class="menu_button" id="st-eg-reset">清空统计</button>
+                    </div>
+                    <div id="st-eg-history"></div>
+                </details>
+                ${Object.entries(sections).map(([title, controls]) =>
+                    `<div class="st-eg-section">${title}</div>${Object.entries(controls).map(control).join('')}`).join('')}
+            </div>
+        </div>`;
         host.appendChild(panel);
         const s = getSettings();
-        for (const key of Object.keys(controls)) {
+        for (const key of Object.values(sections).flatMap(Object.keys)) {
             const el = document.getElementById('st-eg-' + key);
             if (!el) continue;
             const property = typeof s[key] === 'boolean' ? 'checked' : 'value';
@@ -961,7 +986,7 @@
         button?.addEventListener('click', async () => {
             try {
                 const { chars, tokens, activatedCount } = mainChatBaseline;
-                const report = { version: '2.0.1', baseline: { chars, tokens, activatedCount }, history: stats.history };
+                const report = { version: '2.0.2', baseline: { chars, tokens, activatedCount }, history: stats.history };
                 await navigator.clipboard.writeText(JSON.stringify(report, (_, v) => typeof v === 'string' ? redactSecrets(v) : v, 2));
                 button.textContent = '已复制诊断报告';
             } catch { button.textContent = '复制失败，请检查剪贴板权限'; }

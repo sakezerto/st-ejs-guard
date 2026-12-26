@@ -1,47 +1,56 @@
 #st-ejs-guard-panel {
     --eg-border: var(--SmartThemeBorderColor, #8886);
     --eg-accent: var(--SmartThemeQuoteColor, #8cded5);
-    margin-block: .6rem;
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
 }
 
-#st-ejs-guard-panel summary {
-    cursor: pointer;
+#st-ejs-guard-panel .st-eg-section {
+    margin-block: .6rem .3rem;
+    padding-top: .45rem;
+    border-top: 1px solid var(--eg-border);
+    color: var(--eg-accent);
     font-weight: 600;
-    padding: .6rem .3rem;
 }
 
-#st-ejs-guard-panel label {
+#st-ejs-guard-panel :is(.st-eg-check, .st-eg-row, .st-eg-actions) {
     display: flex;
     align-items: center;
+    gap: .4rem;
+    margin-block: .25rem;
+}
+
+#st-ejs-guard-panel .st-eg-check {
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+}
+#st-ejs-guard-panel .st-eg-check input { flex-shrink: 0; }
+#st-ejs-guard-panel .st-eg-actions { flex-wrap: wrap; }
+#st-ejs-guard-panel .st-eg-row {
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: .4rem;
-    padding: .45rem .25rem;
-    border-bottom: 1px solid var(--eg-border);
 }
-
-#st-ejs-guard-panel :is(select, input[type="number"], textarea) {
-    background: var(--black30a, #0003);
-    color: inherit;
+#st-ejs-guard-panel :is(.st-eg-select, .st-eg-num) {
+    width: 11em;
     max-width: 100%;
-    padding: .35rem .5rem;
-    border: 1px solid var(--eg-border);
-    border-radius: .35rem;
 }
 
-#st-ejs-guard-panel input[type="number"] { width: 8em; }
-#st-ejs-guard-panel textarea { width: 100%; resize: vertical; }
-#st-ejs-guard-panel button { width: auto; }
+#st-ejs-guard-panel .st-eg-field {
+    display: block;
+    margin-top: .5rem;
+}
+#st-ejs-guard-panel .st-eg-field textarea { width: 100%; resize: vertical; }
+#st-ejs-guard-panel .st-eg-xray { margin-block: .5rem; }
+#st-ejs-guard-panel .st-eg-xray summary { cursor: pointer; }
 #st-eg-stats, #st-eg-history {
     font-size: .9em;
     line-height: 1.6;
     background: var(--black30a, #0003);
     border-radius: .5rem;
-    padding: .65rem;
+    padding: .5rem;
 }
 #st-eg-stats {
+    margin-top: .5rem;
     white-space: pre-line;
     border-inline-start: 3px solid var(--eg-accent);
 }

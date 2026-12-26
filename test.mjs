@@ -624,8 +624,12 @@ test('settings DOM mounts once, updates, escapes previews, and exports 15 redact
     const nodes = {};
     function node() { return { addEventListener(type, fn) { this[type] = fn; } }; }
     nodes.extensions_settings = { appendChild(el) {
+        assert.ok(!nodes[el.id], 'panel mounted twice');
         nodes[el.id] = el;
-        for (const [, id] of el.innerHTML.matchAll(/id="([^"]+)"/g)) nodes[id] = node();
+        for (const [, id] of el.innerHTML.matchAll(/id="([^"]+)"/g)) {
+            assert.ok(!nodes[id], 'duplicate ID ' + id);
+            nodes[id] = node();
+        }
     } };
     globalThis.document = { getElementById: id => nodes[id], createElement: node };
     let report, saves = 0;
@@ -635,19 +639,48 @@ test('settings DOM mounts once, updates, escapes previews, and exports 15 redact
     try {
         guard.mountSettingsUI();
         guard.mountSettingsUI();
-        const checkbox = nodes['st-eg-strictWorldInfoParity'];
-        checkbox.checked = true;
-        checkbox.change();
-        assert.equal(getSettings().strictWorldInfoParity, true);
-        const patterns = nodes['st-eg-bypassPatterns'];
-        patterns.value = 'example-plugin';
-        patterns.input();
-        assert.equal(getSettings().bypassPatterns, patterns.value);
-        const limit = nodes['st-eg-maxChars'];
-        limit.value = '12345';
-        limit.input();
-        assert.equal(getSettings().maxChars, 12345);
-        assert.equal(saves, 3);
+        const panel = nodes['st-ejs-guard-panel'];
+        assert.equal(panel.className, 'st-ejs-guard-settings');
+        const markup = panel.innerHTML.replace(/>\s+</g, '><');
+        assert.ok(markup.startsWith('<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header">'
+            + '<b>ST EJS Guard（世界书编译 &amp; 请求审计）</b>'
+            + '<div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>'
+            + '<div class="inline-drawer-content"><div id="st-eg-stats"></div><details class="st-eg-xray">'));
+        assert.ok(markup.includes('<div class="st-eg-actions">'));
+        assert.ok(markup.includes('<div id="st-eg-history"></div></details>'));
+        assert.ok(markup.endsWith('</textarea></label></div></div>'));
+        const groups = markup.split('<div class="st-eg-section">').slice(1);
+        const expected = {
+            '核心编译与净化': ['enabled', 'compileWorldInfo', 'strictWorldInfoParity', 'renderEjs', 'readOnlyMode', 'stripNoise', 'stripThinking'],
+            '传输接管与双熔断': ['patchIframes', 'patchXhr', 'limitEnabled', 'maxChars', 'relativeLimitEnabled', 'maxMainChatMultiplier',
+                'relativeMinChars', 'limitAction', 'guardMainChatEjs', 'limitMainChat'],
+            '提示、日志与白名单': ['showToast', 'debugLog', 'bypassPatterns'],
+        };
+        assert.equal(groups.length, 3);
+        for (const [i, [title, keys]] of Object.entries(expected).entries()) {
+            assert.ok(groups[i].startsWith(title + '</div>'));
+            assert.deepEqual(Array.from(groups[i].matchAll(/id="st-eg-([^"]+)"/g), m => m[1]), keys);
+        }
+        const values = { readOnlyMode: 'skip_writes', limitAction: 'warn', bypassPatterns: 'example-plugin' };
+        for (const key of Object.values(expected).flat()) {
+            const id = 'st-eg-' + key;
+            const el = nodes[id], initial = getSettings()[key];
+            const checkbox = typeof initial === 'boolean', numeric = typeof initial === 'number';
+            if (checkbox) assert.ok(markup.includes(`<label class="checkbox_label st-eg-check"><input id="${id}" type="checkbox"><span>`));
+            else if (numeric) assert.ok(markup.includes(`<input id="${id}" class="text_pole st-eg-num" type="number" min="0" step="any"`));
+            else if (key === 'bypassPatterns') assert.ok(markup.includes(`<textarea id="${id}" class="text_pole" rows="3"`));
+            else assert.ok(markup.includes(`<select id="${id}" class="text_pole st-eg-select"`));
+            const property = checkbox ? 'checked' : 'value';
+            assert.equal(el[property], initial, key);
+            el[property] = checkbox ? !initial : numeric ? '12345' : values[key];
+            if (numeric || key === 'bypassPatterns') el.input();
+            else el.change();
+            assert.equal(getSettings()[key], numeric ? 12345 : el[property], key);
+            el[property] = initial;
+            el.change();
+            assert.equal(getSettings()[key], initial, key);
+        }
+        assert.equal(saves, 40);
         assert.match(nodes['st-eg-stats'].textContent, /主聊天基准/);
         for (let i = 0; i < 16; i++) await processPayload({ prompt: '<img src=x> Bearer hideme' }, side + '?api_key=hideme');
         const html = nodes['st-eg-history'].innerHTML;
@@ -656,7 +689,9 @@ test('settings DOM mounts once, updates, escapes previews, and exports 15 redact
         await nodes['st-eg-copy'].click();
         assert.doesNotMatch(report, /hideme/);
         assert.equal(JSON.parse(report).history.length, 15);
-        assert.equal(JSON.parse(report).version, '2.0.1');
+        const manifest = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8'));
+        assert.equal(manifest.version, '2.0.2');
+        assert.equal(JSON.parse(report).version, manifest.version);
         const counters = ['processedRequests', 'ejsRenderedRequests', 'totalCharsSaved', 'totalTokensSaved', 'blockedRequests'];
         for (const key of counters) stats[key] = 42;
         const frames = stats.patchedIframes;

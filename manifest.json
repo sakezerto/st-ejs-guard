@@ -6,7 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "sakezerto",
-    "version": "2.0.1",
+    "version": "2.0.2",
     "homePage": "https://github.com/sakezerto/st-ejs-guard",
     "auto_update": true
 }
